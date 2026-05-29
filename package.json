@@ -1,0 +1,29 @@
+{
+  "name": "liepin-mcp-proxy",
+  "version": "1.0.0",
+  "description": "猎聘 MCP 远程代理 - 桥接远程 HTTP MCP 到本地 stdio，用于讯飞星辰 Agent 平台",
+  "type": "module",
+  "main": "index.mjs",
+  "bin": {
+    "liepin-mcp-proxy": "index.mjs"
+  },
+  "scripts": {
+    "start": "node index.mjs",
+    "start:http": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "mcp",
+    "liepin",
+    "job-search",
+    "recruitment"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.9.0",
+    "cors": "^2.8.6",
+    "express": "^5.2.1"
+  }
+}
