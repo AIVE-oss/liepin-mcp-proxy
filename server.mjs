@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ListToolsRequestSchema, CallToolRequestSchema, isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import express from "express";
 import cors from "cors";
 import { randomUUID } from "node:crypto";
@@ -61,21 +62,28 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 });
 
-const httpTransport = new StreamableHTTPServerTransport({
-  sessionIdGenerator: () => randomUUID(),
-});
-
-await server.connect(httpTransport);
-
 const app = express();
 app.use(cors());
 app.use(express.json());
 
+const transports = {};
+
+// ============================================================
+// Streamable HTTP 传输 (新协议 /mcp)
+// ============================================================
 app.post("/mcp", async (req, res) => {
   try {
-    await httpTransport.handleRequest(req, res, req.body);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+    });
+    transports[transport.sessionId] = transport;
+    transport.onclose = () => {
+      delete transports[transport.sessionId];
+    };
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
   } catch (err) {
-    console.error("[liepin-mcp-proxy] 请求处理失败:", err.message);
+    console.error("[liepin-mcp-proxy] StreamableHTTP 请求处理失败:", err.message);
     if (!res.headersSent) {
       res.status(500).json({ error: err.message });
     }
@@ -84,7 +92,13 @@ app.post("/mcp", async (req, res) => {
 
 app.get("/mcp", async (req, res) => {
   try {
-    await httpTransport.handleRequest(req, res);
+    const sessionId = req.headers["mcp-session-id"];
+    const transport = sessionId ? transports[sessionId] : null;
+    if (transport) {
+      await transport.handleRequest(req, res);
+    } else {
+      res.status(400).json({ error: "No valid session" });
+    }
   } catch (err) {
     console.error("[liepin-mcp-proxy] GET 请求处理失败:", err.message);
     if (!res.headersSent) {
@@ -93,21 +107,53 @@ app.get("/mcp", async (req, res) => {
   }
 });
 
-app.delete("/mcp", async (req, res) => {
+// ============================================================
+// SSE 传输 (旧协议 /sse + /messages)
+// ============================================================
+app.get("/sse", async (req, res) => {
+  console.log("[liepin-mcp-proxy] 收到 SSE 连接请求");
   try {
-    await httpTransport.handleRequest(req, res);
+    const transport = new SSEServerTransport("/messages", res);
+    transports[transport.sessionId] = transport;
+    res.on("close", () => {
+      delete transports[transport.sessionId];
+    });
+    await server.connect(transport);
   } catch (err) {
-    console.error("[liepin-mcp-proxy] DELETE 请求处理失败:", err.message);
+    console.error("[liepin-mcp-proxy] SSE 连接失败:", err.message);
     if (!res.headersSent) {
-      res.status(500).json({ error: err.message });
+      res.status(500).end();
     }
   }
 });
 
+app.post("/messages", async (req, res) => {
+  const sessionId = req.query.sessionId;
+  const transport = transports[sessionId];
+  if (transport instanceof SSEServerTransport) {
+    try {
+      await transport.handlePostMessage(req, res, req.body);
+    } catch (err) {
+      console.error("[liepin-mcp-proxy] SSE 消息处理失败:", err.message);
+      if (!res.headersSent) {
+        res.status(500).json({ error: err.message });
+      }
+    }
+  } else {
+    res.status(400).send("No SSE transport found for sessionId");
+  }
+});
+
+// ============================================================
+// 健康检查
+// ============================================================
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", tools: tools.length });
 });
 
 app.listen(PORT, () => {
-  console.log(`[liepin-mcp-proxy] HTTP MCP 服务已启动: http://localhost:${PORT}/mcp`);
+  console.log(`[liepin-mcp-proxy] MCP 服务已启动`);
+  console.log(`  - Streamable HTTP: http://localhost:${PORT}/mcp`);
+  console.log(`  - SSE:             http://localhost:${PORT}/sse`);
+  console.log(`  - Health:          http://localhost:${PORT}/health`);
 });
